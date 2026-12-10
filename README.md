@@ -1,44 +1,86 @@
-# Vera Merchant AI Engine v2 — magicpin AI Challenge
+# Vera
 
-A lean, fault-tolerant WhatsApp message engine implementing all 5 required Vera endpoints (`GET /v1/healthz`, `GET /v1/metadata`, `POST /v1/context`, `POST /v1/tick`, `POST /v1/reply`), plus `POST /v1/teardown` and standalone `compose(category, merchant, trigger, customer?)`.
+> A deterministic 4-context WhatsApp messaging engine built with FastAPI, Groq (`openai/gpt-oss-120b`), Gemini (`gemini-2.5-flash`) failover, and SQLite WAL for the magicpin AI Challenge.
 
-## Architecture (Code Decides -> LLM Writes -> Code Verifies)
+[https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white]
+[https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white]
+[https://img.shields.io/badge/LLM-Groq%20%2B%20Gemini-F55036?style=flat-square]
+[https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?style=flat-square&logo=sqlite&logoColor=white]
+[https://img.shields.io/badge/Deploy-Render-46E3B7?style=flat-square&logo=render&logoColor=black]
 
-1. **Version-Diffing Store + SQLite WAL (`vera_bot/store.py`)**
-   - O(1) in-memory maps backed by lightweight SQLite WAL (`vera_state.db`) so state survives host restarts and cleans up cleanly on `/v1/teardown`.
-   - Atomic version checks (`200` on new/higher version, `409 stale_version` on duplicate/older, `400 invalid_scope` on bad scope).
-   - Diffs old vs. new payloads on version bumps to explicitly flag newly injected Phase 3 digest items and metric shifts as `fresh_deltas`.
-   - SHA-256 LRU cache keyed by context versions guarantees 100% determinism and `<1ms` repeat lookups.
+## Live Endpoint
 
-2. **3-Tier Failover LLM Router (`vera_bot/llm_client.py`)**
-   - **Primary**: Gemini `gemini-2.5-flash` (`temperature=0.0`).
-   - **Automatic Backup**: Groq `llama-3.3-70b-versatile` (`temperature=0.0`) via per-provider circuit breaker (opens for 60s after 3 consecutive errors/429s).
-   - **Final Safety Net**: Built-in deterministic Python engine if both APIs fail or `/v1/tick` hits its 18-second hard deadline.
+> **Base URL:** `https://vera-magicpin-bot-h7ba.onrender.com`  
+> **Health Check:** `GET /v1/healthz` · **Metadata:** `GET /v1/metadata`
 
-3. **Grounded Composer + Post-LLM Verifier (`vera_bot/composer.py`)**
-   - Pre-computes exact peer gaps and milestone deltas, names sources for numbers, and records a `promised_artifact` slug per message.
-   - Post-LLM gate strips URLs (`-3` penalty prevention), blocks `vocab_taboo`, rejects hallucinated numbers not present in the 4 contexts (`-2` prevention), and enforces a single CTA.
+## What It Does
 
-4. **Promised-Artifact FSM Reply Engine (`vera_bot/reply_engine.py`)**
-   - Delivers the exact artifact promised in Turn 1 (compliance checklist, research abstract + patient note, recall pickup workflow, review replies, IPL delivery copy) when a merchant commits (`"ok lets do it"`, `"yes"`), with zero follow-up qualifying questions.
-   - Detects WhatsApp Business auto-replies across turns and conversation IDs (`wait 4h -> wait 24h -> end`), exits immediately on hostile/opt-out (`end` + merchant suppression), and redirects off-topic curveballs (e.g., GST).
+Vera takes four live context layers—**Category**, **Merchant**, **Trigger**, and optional **Customer**—and decides what to send, when to send it, and how to handle replies without fabricating data.
 
-## Local Run & Judge Simulator
+- **Versioned Context Store (`vera_bot/store.py`)**: Stores all four scopes in memory with SQLite WAL persistence for crash recovery, rejects stale/duplicate versions (`409`), and diffs incoming updates so mid-run context changes get surfaced immediately.
+- **Trigger Ranking & Budgeting (`bot.py`)**: Filters suppressed recipients, opt-outs, and expired triggers, ranks the rest with a priority heap (urgency, fresh context diffs, expiry window), caps ticks at 20 actions, and isolates per-trigger failures.
+- **Grounded Composition (`vera_bot/composer.py`)**: Runs at `temperature=0.0` with a post-generation verifier that strips URLs, blocks category taboo terms, catches ungrounded numbers, and falls back to deterministic templates if an LLM call times out or fails validation.
+- **Multi-Provider Failover (`vera_bot/llm_client.py`)**: Zero-SDK `httpx` client routing Groq primary to Gemini backup (supports both AI Studio and Vertex Express keys) with per-provider circuit breaking and `Retry-After` handling on `429`.
+- **Stateful Reply Engine (`vera_bot/reply_engine.py`)**: Handles merchant and customer replies separately—detects auto-reply loops (`wait 4h -> wait 24h -> end`), hostile opt-outs (`end` + suppress), deferrals/refusals before agreement, off-topic questions, and delivers the Turn-1 promised artifact on commitment.
+
+## API Endpoints
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/v1/healthz` | Uptime and loaded context counts |
+| `GET` | `/v1/metadata` | Team info, active model chain, version |
+| `POST` | `/v1/context` | Idempotent upsert (`200` accepted, `409` stale, `400` invalid scope) |
+| `POST` | `/v1/tick` | Rank available triggers and return up to 20 WhatsApp actions |
+| `POST` | `/v1/reply` | Stateful multi-turn reply handler (`send`, `wait`, or `end`) |
+| `POST` | `/v1/teardown` | Reset in-memory and SQLite state between test runs |
+
+## Project Structure
+
+```text
+.
+├── bot.py                 # FastAPI server, /v1/tick scheduler, standalone compose()
+├── vera_bot/
+│   ├── store.py           # Thread-safe state store, version diffing, LRU cache, SQLite WAL
+│   ├── llm_client.py      # Groq -> Gemini httpx router + circuit breaker
+│   ├── composer.py        # Fact extraction, prompt builder, grounding verifier, templates
+│   └── reply_engine.py    # Per-conversation FSM for merchant and customer replies
+├── test_local.py          # End-to-end local protocol & state tests
+├── requirements.txt
+├── Dockerfile
+└── render.yaml
+```
+
+## Local Setup
 
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
-# Paste your GEMINI_API_KEY and GROQ_API_KEY into .env (never commit .env!)
+# Add GROQ_API_KEY and GEMINI_API_KEY in .env
 uvicorn bot:app --host 0.0.0.0 --port 8080
 ```
 
-Then run `judge_simulator.py` from the challenge package against `http://localhost:8080`.
+On macOS with Python 3.12+, prefix with certifi if SSL verification fails:
 
-## Deploy to a Public URL (Render / Railway)
+```bash
+SSL_CERT_FILE=$(python3 -m certifi) python3 -m uvicorn bot:app --host 0.0.0.0 --port 8080
+```
 
-1. Push this folder to GitHub (`.gitignore` excludes `.env` and `vera_state.db`).
-2. Create a Web Service on Render (auto-reads `render.yaml`) or Railway (`Dockerfile` / `Procfile`).
-3. Add `GEMINI_API_KEY`, `GROQ_API_KEY`, `TEAM_NAME`, `TEAM_MEMBERS`, and `CONTACT_EMAIL` in the hosting dashboard.
-4. Keep it on a single non-sleeping instance (`--workers 1`), verify `https://<your-url>/v1/healthz`, and submit `https://<your-url>` (without `/v1`).
+## Environment Variables
 
-*Production scaling note*: Beyond the challenge's 10 req/s single-node test window, scaling to 10,000+ concurrent merchants swaps SQLite for Redis Cluster + PostgreSQL and decouples `/v1/tick` LLM execution onto an autoscaled worker queue with distributed per-conversation locks.
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GROQ_API_KEY` | — | Primary LLM key |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Primary Groq model |
+| `GEMINI_API_KEY` | — | Backup LLM key (`AIza...` or `AQ...`) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Backup Gemini model |
+| `LLM_CONCURRENCY` | `2` | Max concurrent LLM calls per tick |
+| `TICK_DEADLINE_SECONDS` | `18` | Hard deadline before falling back to templates |
+| `CONTACT_EMAIL` | — | Returned in `GET /v1/metadata` |
+
+## Deployment
+
+Configured for [Render](https://render.com) via `Dockerfile` / `render.yaml`:
+
+- **Build Command:** `pip install -r requirements.txt`
+- **Start Command:** `uvicorn bot:app --host 0.0.0.0 --port $PORT`
+- **Health Check Path:** `/v1/healthz`
