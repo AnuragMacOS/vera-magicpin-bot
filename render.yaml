@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: vera-magicpin-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn bot:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /v1/healthz
+    envVars:
+      - key: TEAM_NAME
+        value: Vera Core Engine
+      - key: TEAM_MEMBERS
+        value: Anurag
+      - key: CONTACT_EMAIL
+        value: your-email@example.com
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b

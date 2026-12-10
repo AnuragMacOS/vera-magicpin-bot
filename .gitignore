@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+vera_state.db
+vera_state.db-wal
+vera_state.db-shm
+.venv/
+venv/
